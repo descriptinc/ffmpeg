@@ -2,6 +2,11 @@ The last version increases of all libraries were on 2026-06-23.
 
 API changes, most recent first:
 
+2026-11-xx - 9495b8eea1 - lavf 63.16.101 - avformat.h
+  Add AVFormatContext.seek_flags.
+  Deprecate AVFormatContext.seek2any in favor of AVSEEK_FLAG_ANY in
+  AVFormatContext.seek_flags.
+
 -------- 8< --------- FFmpeg 9.1 was cut here -------- 8< ---------
 
 2026-10-23 - ad74ac4cee9 - lavc 63.23.102 - avcodec.h
