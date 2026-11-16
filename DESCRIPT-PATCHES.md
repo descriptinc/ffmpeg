@@ -14,6 +14,7 @@ ones and re-run the checks listed in the last column.
 | `avcodec/mpegaudiodec: set the sample rate before allocating the frame`, `tests/fate/libavcodec: add a test for MPEG audio sample rate changes` | no upstream PR recorded | ours | — |
 | `avcodec/bsf/side_data: set the fields of skip samples` | follow-up to [#25101](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25101), which 9.1 contains without it | ours, ported onto the merged filter | The planner flag `side_data=skip_samples.discard=0` lives in `services/media-evals-worker/src/activities/replay.ts`. Do not replace it with `remove=skip_samples`, which also drops the priming. |
 | `avformat/mov: discard the trimmed samples of an Opus packet`, `avcodec/aacenc: attach the discard padding of the last frame`, `avcodec/mpegaudiodec: export the seek pre-roll`, `avformat/matroskadec: rebuild exact audio timestamps with AVFMT_FLAG_EXACT_TS`, `avformat/matroskaenc: pick a clock finer than a sample with AVFMT_FLAG_EXACT_TS`, `avcodec: add seek_preroll_mode, for a pre-roll that matches a continuous decode`, `avformat/mov: rebuild exact audio timestamps with AVFMT_FLAG_EXACT_TS` | sample-exact seeks, upstream PRs to come | ours, carried ahead of upstream review | Replace with the merged commits, which may rename the flag, the option or the enum. `AVFMT_FLAG_EXACT_TS` is `0x800000` here (it was `0x400000` on 9.0, which 9.1 uses for `AVFMT_FLAG_LEGACY_ID3V2_COMM_KEYS`). `AVCodecContext` gains a trailing field, so regenerate the Rust bindings in `pkg-rust/libav/sys`. |
+| `avformat/mov: with AVSEEK_FLAG_PREROLL set, seek to an H.264 key sample that recovers by the target` | H.264 intra refresh seek, upstream PR to come (it builds on #25842) | carried ahead of upstream review; lavf micro 63.16.105. No public struct changes, the Rust bindings need no regeneration. | Replace with the merged commit. FATE `mov-mp4-h264-intra-refresh-seek` (remuxes `h264/intra_refresh.h264`, no new sample). The SDK planner seeks video to the range start and relies on it (`pkg-rust/media-sdk/src/plan.rs` in the monorepo). |
 
 Versions: lavf 63.16.104, lavc 63.24.101 (9.1's minor, our micro).
 
@@ -48,6 +49,20 @@ the deprecated `legacy_id3v2_comm_keys` flag, off by default, until the next maj
   the demuxers rebuild audio timestamps from the packet lengths, and
   `seek_preroll_mode=exact` asks a decoder for the pre-roll after which its output equals a
   continuous decode.
+
+- **H.264 intra refresh seek.** H.264 from low latency encoders (x264 `intra-refresh=1`)
+  has no IDR picture after the first one: its key samples are recovery points, and the
+  pictures decoded from one are whole `recovery_frame_cnt` reference pictures later. A seek
+  landed on the key sample before the target, and the decoder dropped the frames up to the
+  end of the recovery. With `seek_flags=preroll` the mov demuxer reads the NAL unit headers
+  and lands on a key sample whose recovered picture is presented by the target, reading the
+  headers of at most 300 samples. Seeking to every frame of a 20 s x264 `intra-refresh=1`
+  file, the output starts after the target for 321 of 465 targets before and 0 after
+  without B-frames, and for 465 before and 10 after with `bframes=3`: there the decoder
+  still drops the one or two frames that follow the recovered picture. Files whose key
+  samples are all IDR pictures seek as before, at the cost of one header read. On
+  `h264/intra_refresh.h264` the frames 236 to 293 decode differently from a recovery point
+  than from the start, with or without this change.
 
 ## After an upstream merge
 
