@@ -64,6 +64,14 @@ $(eval $(call FATE_PREROLL_OPUS_MATCH_TEST,celt,opus/testvector11.mka,9.25))
 $(eval $(call FATE_PREROLL_OPUS_MATCH_TEST,silk,opus/testvector04.mka,6.66))
 $(eval $(call FATE_PREROLL_OPUS_MATCH_TEST,hybrid,opus/testvector06.mka,8.88))
 
+# A shorter pre-roll set with the decoder option.
+FATE_PREROLL_FFPROBE-$(call DEMDEC, CAF, OPUS) += fate-preroll-opus-caf-declared-option
+fate-preroll-opus-caf-declared-option: CMD = run ffprobe$(PROGSSUF)$(EXESUF) -seek_preroll 0.2 -select_streams a:0 -show_entries stream=codec_name,sample_rate,initial_padding,seek_preroll -print_format compact $(TARGET_SAMPLES)/caf/opus.caf
+# Probing reopens the decoder on MPEG-TS without its options, so the
+# default applies.
+FATE_PREROLL_FFPROBE-$(call DEMDEC, MPEGTS, OPUS) += fate-preroll-opus-mpegts-declared-option
+fate-preroll-opus-mpegts-declared-option: CMD = run ffprobe$(PROGSSUF)$(EXESUF) -seek_preroll 0.2 -select_streams a:0 -show_entries stream=codec_name,sample_rate,initial_padding,seek_preroll -print_format compact $(TARGET_SAMPLES)/opus/test-8-7.1.opus-small.ts
+
 # A seek that lands inside the priming, which here spans the first three
 # packets: the rest of the priming, or the pre-roll if longer, is skipped.
 FATE_PREROLL_FFMPEG-$(call FRAMECRC, CAF, AAC, PCM_S16LE_ENCODER ARESAMPLE_FILTER VOLUME_FILTER) += fate-preroll-aac-caf-decode-in-priming
@@ -76,10 +84,12 @@ fate-preroll-aac-mov-seek-forward: CMD = run libavformat/tests/seek$(EXESUF) $(T
 
 # A seek past the end lands on the last packet, which carries the padding
 # to discard at the end of the stream.
+# The Opus pre-roll is shortened to the container's, so that it lands there
+# too.
 FATE_PREROLL_FFPROBE-$(call DEMDEC, CAF, AAC) += fate-preroll-aac-caf-landing-end
 fate-preroll-aac-caf-landing-end: CMD = run ffprobe$(PROGSSUF)$(EXESUF) $(PREROLL_OPT) -select_streams a:0 -read_intervals 5.45%+\#2 -show_entries packet=pts,duration:packet_side_data=skip_samples,discard_padding -print_format compact $(TARGET_SAMPLES)/caf/aac.caf
 FATE_PREROLL_FFPROBE-$(call DEMDEC, MATROSKA, OPUS) += fate-preroll-opus-mkv-landing-end
-fate-preroll-opus-mkv-landing-end: CMD = run ffprobe$(PROGSSUF)$(EXESUF) $(PREROLL_OPT) -select_streams a:0 -read_intervals 1.1%+\#2 -show_entries packet=pts,duration:packet_side_data=skip_samples,discard_padding -print_format compact $(TARGET_SAMPLES)/mkv/codec_delay_opus.mkv
+fate-preroll-opus-mkv-landing-end: CMD = run ffprobe$(PROGSSUF)$(EXESUF) $(PREROLL_OPT) -seek_preroll 0 -select_streams a:0 -read_intervals 1.1%+\#2 -show_entries packet=pts,duration:packet_side_data=skip_samples,discard_padding -print_format compact $(TARGET_SAMPLES)/mkv/codec_delay_opus.mkv
 
 # A seek close enough to the start that the pre-roll moves the target to it.
 FATE_PREROLL_FFPROBE-$(call DEMDEC, OGG, OPUS) += fate-preroll-opus-ogg-landing-start

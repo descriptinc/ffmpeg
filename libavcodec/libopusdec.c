@@ -41,6 +41,7 @@ struct libopus_context {
     OpusMSDecoder *dec;
     int pre_skip;
     int sample_rate;
+    int64_t seek_preroll;
 #ifndef OPUS_SET_GAIN
     union { int i; double d; } gain;
 #endif
@@ -77,7 +78,8 @@ static av_cold int libopus_decode_init(AVCodecContext *avc)
         return AVERROR(EINVAL);
     }
     avc->seek_preroll = FFMAX(avc->seek_preroll,
-                              av_rescale(OPUS_SEEK_PREROLL_US, avc->sample_rate, AV_TIME_BASE));
+                              FFMIN(av_rescale(opus->seek_preroll, avc->sample_rate, AV_TIME_BASE),
+                                    INT_MAX));
 
     avc->sample_fmt     = avc->request_sample_fmt == AV_SAMPLE_FMT_FLT ?
                           AV_SAMPLE_FMT_FLT : AV_SAMPLE_FMT_S16;
@@ -237,6 +239,7 @@ static const AVOption libopusdec_options[] = {
 #ifdef OPUS_SET_PHASE_INVERSION_DISABLED_REQUEST
     { "apply_phase_inv", "Apply intensity stereo phase inversion", OFFSET(apply_phase_inv), AV_OPT_TYPE_BOOL, { .i64 = 1 }, 0, 1, FLAGS },
 #endif
+    { "seek_preroll", "Audio to decode and discard before the target of a seek, at least the container's", OFFSET(seek_preroll), AV_OPT_TYPE_DURATION, { .i64 = OPUS_SEEK_PREROLL_US }, 0, INT_MAX, FLAGS },
     { NULL },
 };
 

@@ -122,6 +122,7 @@ typedef struct OpusContext {
 
     struct OpusStreamContext *streams;
     int apply_phase_inv;
+    int64_t seek_preroll;
 
     AVFloatDSPContext *fdsp;
     float   gain;
@@ -689,7 +690,8 @@ static av_cold int opus_decode_init(AVCodecContext *avctx)
     if (!avctx->sample_rate)
         avctx->sample_rate = 48000;
     avctx->seek_preroll = FFMAX(avctx->seek_preroll,
-                                av_rescale(OPUS_SEEK_PREROLL_US, avctx->sample_rate, AV_TIME_BASE));
+                                FFMIN(av_rescale(c->seek_preroll, avctx->sample_rate, AV_TIME_BASE),
+                                      INT_MAX));
 
     c->fdsp = avpriv_float_dsp_alloc(0);
     if (!c->fdsp)
@@ -764,6 +766,7 @@ static av_cold int opus_decode_init(AVCodecContext *avctx)
 #define AD AV_OPT_FLAG_AUDIO_PARAM | AV_OPT_FLAG_DECODING_PARAM
 static const AVOption opus_options[] = {
     { "apply_phase_inv", "Apply intensity stereo phase inversion", OFFSET(apply_phase_inv), AV_OPT_TYPE_BOOL, { .i64 = 1 }, 0, 1, AD },
+    { "seek_preroll", "Audio to decode and discard before the target of a seek, at least the container's", OFFSET(seek_preroll), AV_OPT_TYPE_DURATION, { .i64 = OPUS_SEEK_PREROLL_US }, 0, INT_MAX, AD },
     { NULL },
 };
 

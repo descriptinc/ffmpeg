@@ -1,2 +1,1 @@
-packet|pts=694|duration=20|side_datum/skip_samples:skip_samples=19200|side_datum/skip_samples:discard_padding=0
-packet|pts=714|duration=20
+packet|pts=1014|duration=20|side_datum/skip_samples:skip_samples=3840|side_datum/skip_samples:discard_padding=706

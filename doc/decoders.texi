@@ -418,6 +418,32 @@ configuration. You need to explicitly configure the build with
 An FFmpeg native decoder for Opus exists, so users can decode Opus
 without this library.
 
+It accepts the @option{seek_preroll} option of the native opus decoder.
+
+@section opus
+
+Opus decoder.
+
+@subsection Options
+
+@table @option
+@item seek_preroll @var{duration}
+Audio to decode and discard before the target of a seek with
+@code{-seek_flags preroll}, which the decoder declares to the demuxer when
+the stream is probed. For Ogg Opus, RFC 7845 recommends decoding at least
+80 ms before the seek target. The default is 400 ms to bring output after
+a seek closer to continuous decoding. A finite pre-roll does not guarantee
+a bit-exact match. A shorter value can reduce the cost of a seek but may
+increase the error.
+The container's pre-roll applies when it is longer, so zero requests only
+the container's. The decoder that probes the stream declares it: pass the
+option before @option{-i} in ffmpeg, or in the per-stream options of
+@code{avformat_find_stream_info()}. If probing reopens the decoder without
+its options, as can happen on MPEG-TS, the default applies. With concat, a
+shorter request may not override the pre-roll established while probing a
+child input.
+@end table
+
 @section pcm_dvda
 
 PCM DVD-Audio decoder.
