@@ -65,6 +65,7 @@ int main(int argc, char **argv)
     AVDictionary *format_opts = NULL;
     int64_t seekfirst = AV_NOPTS_VALUE;
     int64_t seekfirst_min = AV_NOPTS_VALUE;
+    int64_t seekfirst_max = AV_NOPTS_VALUE;
     int firstback=0;
     int frame_count = 1;
     int duration = 4;
@@ -78,6 +79,8 @@ int main(int argc, char **argv)
             firstback = 1;
         } else if(!strcmp(argv[i], "-seekmin")){
             seekfirst_min = strtoll(argv[i+1], NULL, 10);
+        } else if(!strcmp(argv[i], "-seekmax")){
+            seekfirst_max = strtoll(argv[i+1], NULL, 10);
         } else if(!strcmp(argv[i], "-stream_id")){
             seekfirst_stream = atoi(argv[i+1]);
         } else if(!strcmp(argv[i], "-frames")){
@@ -119,11 +122,18 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    if(seekfirst != AV_NOPTS_VALUE){
-        if(firstback)   avformat_seek_file(ic, seekfirst_stream, INT64_MIN, seekfirst, seekfirst, 0);
-        else            avformat_seek_file(ic, seekfirst_stream,
-                                           seekfirst_min != AV_NOPTS_VALUE ? seekfirst_min : seekfirst,
-                                           seekfirst, INT64_MAX, 0);
+    if (seekfirst != AV_NOPTS_VALUE) {
+        int64_t min_ts = firstback ? INT64_MIN :
+                         seekfirst_min != AV_NOPTS_VALUE ? seekfirst_min : seekfirst;
+        int64_t max_ts = firstback ? seekfirst :
+                         seekfirst_max != AV_NOPTS_VALUE ? seekfirst_max : INT64_MAX;
+        ret = avformat_seek_file(ic, seekfirst_stream, min_ts, seekfirst,
+                                 max_ts, 0);
+        if (ret < 0) {
+            fprintf(stderr, "initial seek failed: %s\n", ret_str(ret));
+            avformat_close_input(&ic);
+            return 1;
+        }
     }
     for(i=0; ; i++){
         AVPacket pkt = { 0 };
@@ -151,7 +161,9 @@ int main(int argc, char **argv)
             }
         }
 
-        if(i>25) break;
+        // A zero duration tests only the initial seek.
+        if (!duration || i > 25)
+            break;
 
         stream_id= (i>>1)%(ic->nb_streams+1) - 1;
         timestamp= (i*19362894167LL) % (duration*AV_TIME_BASE) - AV_TIME_BASE;

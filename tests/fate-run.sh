@@ -749,6 +749,18 @@ seek_concat(){
     run libavformat/tests/seek${EXECSUF} $(target_path $concatfile) -safe 0 "$@"
 }
 
+seek_remux(){
+    sample=$1
+    format=$2
+    shift 2
+
+    file="${outdir}/${test}.${format}"
+    cleanfiles="$cleanfiles $file"
+
+    ffmpeg -i $sample -c copy -fflags +bitexact -f $format -y $(target_path $file) || return
+    run libavformat/tests/seek${EXECSUF} $(target_path $file) "$@"
+}
+
 seek_staggered(){
     sample=$1
     offset=$2
