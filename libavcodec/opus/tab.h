@@ -34,6 +34,14 @@
  */
 #define OPUS_TIMESTAMP_RATE 48000
 
+/**
+ * Seek pre-roll the decoders declare, in microseconds. For Ogg Opus, RFC 7845
+ * section 4.6 recommends decoding at least 80 ms before the seek target. The
+ * longer default brings output after a seek closer to continuous decoding.
+ * A finite pre-roll does not guarantee a bit-exact match.
+ */
+#define OPUS_SEEK_PREROLL_US 400000
+
 FF_VISIBILITY_PUSH_HIDDEN
 extern const uint16_t ff_opus_frame_duration[32];
 
