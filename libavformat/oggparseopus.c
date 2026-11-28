@@ -73,8 +73,11 @@ static int parse_opus_header(AVFormatContext *avf, AVStream *st, struct ogg_stre
     memcpy(st->codecpar->extradata, packet, os->psize);
 
     st->codecpar->sample_rate = 48000;
-    st->codecpar->seek_preroll = av_rescale(OPUS_SEEK_PREROLL_MS,
-                                            st->codecpar->sample_rate, 1000);
+    // The header of the next link of a chain must not shorten the pre-roll
+    // the decoder declared.
+    st->codecpar->seek_preroll = FFMAX(st->codecpar->seek_preroll,
+                                       av_rescale(OPUS_SEEK_PREROLL_MS,
+                                                  st->codecpar->sample_rate, 1000));
     avpriv_set_pts_info(st, 64, 1, OPUS_TIMESTAMP_RATE);
 
     priv->need_comments = 1;
