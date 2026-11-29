@@ -89,6 +89,19 @@ typedef struct FFFormatContext {
     int64_t data_offset; /**< offset of the first packet */
 
     /**
+     * Whether seek_file() is running a forward legacy seek with nonzero
+     * pre-roll. The requested preroll_seek_min, preroll_seek_ts and
+     * preroll_seek_max are expressed in preroll_seek_tb.
+     *
+     * Read by ff_seek_prefer_earlier().
+     */
+    int preroll_seek_bounded;
+    int64_t preroll_seek_min;
+    int64_t preroll_seek_ts;
+    int64_t preroll_seek_max;
+    AVRational preroll_seek_tb;
+
+    /**
      * The generic code uses this as a temporary packet
      * to parse packets or for muxing, especially flushing.
      * For demuxers, it may also be used for other means

@@ -287,6 +287,51 @@ static int64_t read_timestamp(AVFormatContext *s, int stream_index, int64_t *ppo
     return ts;
 }
 
+/**
+ * Where the output of a landing starts, after the stream's own pre-roll
+ * discard, in st->time_base.
+ */
+static int64_t seek_landing_output(const AVStream *st, int64_t landing)
+{
+    const AVCodecParameters *par = st->codecpar;
+
+    // The first packet of a stream discards only its priming, so a
+    // landing at or before the start presents at the start. Its packet
+    // timestamp can be slightly negative.
+    if (st->start_time != AV_NOPTS_VALUE && landing <= st->start_time)
+        return st->start_time;
+    if (par->codec_type == AVMEDIA_TYPE_AUDIO && par->seek_preroll > 0 &&
+        par->sample_rate > 0)
+        return av_sat_add64(landing,
+                            av_rescale_q(par->seek_preroll,
+                                         (AVRational){ 1, par->sample_rate },
+                                         st->time_base));
+    return landing;
+}
+
+int ff_seek_prefer_earlier(AVFormatContext *s, const AVStream *st,
+                           int64_t before, int64_t after)
+{
+    const FFFormatContext *const si = ffformatcontext(s);
+    AVRational tb = si->preroll_seek_tb;
+    int64_t output_before, output_after, ts;
+
+    if (before == AV_NOPTS_VALUE || after == AV_NOPTS_VALUE)
+        return 0;
+    output_before = seek_landing_output(st, before);
+    output_after  = seek_landing_output(st, after);
+    if (av_compare_ts(output_before, st->time_base, si->preroll_seek_min, tb) < 0 ||
+        av_compare_ts(output_before, st->time_base, si->preroll_seek_max, tb) > 0)
+        return 0;
+    if (av_compare_ts(output_after, st->time_base, si->preroll_seek_max, tb) > 0)
+        return 1;
+    // Both are within the bounds: the closer presentation wins, the later
+    // keyframe on a tie, as without pre-roll.
+    ts = av_rescale_q(si->preroll_seek_ts, tb, st->time_base);
+    return FFABS(av_sat_sub64(ts, output_before)) <
+           FFABS(av_sat_sub64(output_after, ts));
+}
+
 int ff_seek_frame_binary(AVFormatContext *s, int stream_index,
                          int64_t target_ts, int flags)
 {
@@ -488,6 +533,10 @@ int64_t ff_gen_search(AVFormatContext *s, int stream_index, int64_t target_ts,
         }
     }
 
+    if (si->preroll_seek_bounded &&
+        !(flags & AVSEEK_FLAG_BACKWARD) && stream_index >= 0 &&
+        ff_seek_prefer_earlier(s, s->streams[stream_index], ts_min, ts_max))
+        flags |= AVSEEK_FLAG_BACKWARD;
     pos     = (flags & AVSEEK_FLAG_BACKWARD) ? pos_min : pos_max;
     ts      = (flags & AVSEEK_FLAG_BACKWARD) ? ts_min  : ts_max;
 #if 0
@@ -699,12 +748,11 @@ static void request_seek_discard(AVFormatContext *s, int stream_index,
  * start.
  */
 static int64_t preroll_target(const AVFormatContext *s, int stream_index,
-                              int64_t min_ts, int64_t ts)
+                              int64_t min_ts, int64_t ts, int64_t preroll)
 {
     int64_t start = stream_index >= 0 ? s->streams[stream_index]->start_time
                                       : s->start_time;
-    int64_t target = FFMAX(av_sat_sub64(ts, seek_preroll(s, stream_index)),
-                           min_ts);
+    int64_t target = FFMAX(av_sat_sub64(ts, preroll), min_ts);
 
     if (start != AV_NOPTS_VALUE)
         target = FFMAX(target, FFMIN(start, ts));
@@ -733,7 +781,8 @@ int av_seek_frame(AVFormatContext *s, int stream_index,
 
     flags &= ~AVSEEK_FLAG_PREROLL;
     if (preroll_flag && !(flags & (AVSEEK_FLAG_BYTE | AVSEEK_FLAG_FRAME)))
-        target = preroll_target(s, stream_index, INT64_MIN, timestamp);
+        target = preroll_target(s, stream_index, INT64_MIN, timestamp,
+                                seek_preroll(s, stream_index));
 
     ret = seek_frame_internal(s, stream_index, target, flags);
     // Without a known start, the earlier target may come before the first
@@ -752,8 +801,12 @@ int av_seek_frame(AVFormatContext *s, int stream_index,
 }
 
 static int seek_file(AVFormatContext *s, int stream_index, int64_t min_ts,
-                     int64_t ts, int64_t max_ts, int flags)
+                     int64_t ts, int64_t max_ts, int flags,
+                     int preroll, int preroll_moved, int64_t request_ts,
+                     int64_t request_max)
 {
+    FFFormatContext *const si = ffformatcontext(s);
+    int prefer_backward = 0;
     int dir;
     int ret;
 
@@ -776,8 +829,32 @@ static int seek_file(AVFormatContext *s, int stream_index, int64_t min_ts,
 
     // Fall back on old API if new is not implemented but old is.
     // Note the old API has somewhat different semantics.
-    dir = (ts - (uint64_t)min_ts > (uint64_t)max_ts - ts ? AVSEEK_FLAG_BACKWARD : 0);
+    if (preroll_moved && s->start_time != AV_NOPTS_VALUE) {
+        // No keyframe precedes a target the pre-roll moved onto the start.
+        // A lower bound that merely allows the start does not: the keyframe
+        // after the moved target can already present inside the interval.
+        AVRational tb = stream_index >= 0 ? s->streams[stream_index]->time_base
+                                          : AV_TIME_BASE_Q;
+        if (av_compare_ts(ts, tb, s->start_time, AV_TIME_BASE_Q) <= 0 &&
+            (min_ts == INT64_MIN ||
+             av_compare_ts(min_ts, tb, s->start_time, AV_TIME_BASE_Q) <= 0))
+            prefer_backward = 1;
+    }
+    dir = prefer_backward || ts - (uint64_t)min_ts > (uint64_t)max_ts - ts ?
+          AVSEEK_FLAG_BACKWARD : 0;
+    // The pre-roll narrows the room between the target and the lower bound,
+    // which can only turn a backward seek into a forward one.
+    if (preroll && !dir) {
+        si->preroll_seek_bounded = 1;
+        si->preroll_seek_min     = min_ts;
+        si->preroll_seek_ts      = request_ts;
+        si->preroll_seek_max     = request_max;
+        si->preroll_seek_tb      = stream_index >= 0 ?
+                                   s->streams[stream_index]->time_base :
+                                   AV_TIME_BASE_Q;
+    }
     ret = av_seek_frame(s, stream_index, ts, flags | dir);
+    si->preroll_seek_bounded = 0;
     if (ret < 0 && ts != min_ts && max_ts != ts) {
         ret = av_seek_frame(s, stream_index, dir ? max_ts : min_ts, flags | dir);
         if (ret >= 0)
@@ -790,6 +867,7 @@ int avformat_seek_file(AVFormatContext *s, int stream_index, int64_t min_ts,
                        int64_t ts, int64_t max_ts, int flags)
 {
     int64_t target = ts, target_max = max_ts;
+    int64_t preroll = 0;
     int preroll_flag;
     int ret;
 
@@ -812,19 +890,21 @@ FF_ENABLE_DEPRECATION_WARNINGS
     flags &= ~AVSEEK_FLAG_PREROLL;
 
     if (preroll_flag && !(flags & (AVSEEK_FLAG_BYTE | AVSEEK_FLAG_FRAME))) {
-        target = preroll_target(s, stream_index, min_ts, ts);
+        preroll = seek_preroll(s, stream_index);
+        target = preroll_target(s, stream_index, min_ts, ts, preroll);
         // Move the finite upper bound back by the same amount as the target.
         // An open upper bound stays open.
         if (max_ts != INT64_MAX)
             target_max = av_sat_sub64(max_ts, av_sat_sub64(ts, target));
     }
 
-    ret = seek_file(s, stream_index, min_ts, target, target_max, flags);
+    ret = seek_file(s, stream_index, min_ts, target, target_max, flags,
+                    preroll > 0, target != ts, ts, max_ts);
     // Without a known start, the earlier target may come before the first
     // packet.
     if (ret < 0 && target != ts) {
         target = ts;
-        ret = seek_file(s, stream_index, min_ts, ts, max_ts, flags);
+        ret = seek_file(s, stream_index, min_ts, ts, max_ts, flags, 0, 0, ts, max_ts);
     }
     if (ret >= 0)
         request_seek_discard(s, stream_index, target, flags | preroll_flag);

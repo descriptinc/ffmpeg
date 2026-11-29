@@ -245,6 +245,22 @@ int ff_read_packet(AVFormatContext *s, AVPacket *pkt);
 void ff_read_frame_flush(AVFormatContext *s);
 
 /**
+ * Whether a forward seek should land on the keyframe before its target
+ * instead of the one after it.
+ *
+ * Called by searches that know both keyframes while preroll_seek_bounded is
+ * set. It prefers the earlier one when its estimated presentation time falls
+ * within the requested bounds and the later one presents past the upper bound
+ * or further from the requested time.
+ *
+ * @param st     stream searched
+ * @param before timestamp of the keyframe before the target, in st->time_base
+ * @param after  timestamp of the keyframe after the target, in st->time_base
+ */
+int ff_seek_prefer_earlier(AVFormatContext *s, const AVStream *st,
+                           int64_t before, int64_t after);
+
+/**
  * Perform a binary search using av_index_search_timestamp() and
  * FFInputFormat.read_timestamp().
  *

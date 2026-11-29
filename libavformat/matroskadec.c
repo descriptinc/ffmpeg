@@ -4764,8 +4764,19 @@ static int matroska_read_seek(AVFormatContext *s, int stream_index,
             timestamp = sti->index_entries[0].timestamp;
     }
 
-    if ((index = av_index_search_timestamp(st, timestamp, flags)) < 0 ||
-         index == sti->nb_index_entries - 1) {
+    index = av_index_search_timestamp(st, timestamp, flags);
+    if (ffformatcontext(s)->preroll_seek_bounded &&
+        !(flags & AVSEEK_FLAG_BACKWARD) && index > 0) {
+        int before = av_index_search_timestamp(st, timestamp,
+                                               flags | AVSEEK_FLAG_BACKWARD);
+
+        if (before >= 0 &&
+            ff_seek_prefer_earlier(s, st, sti->index_entries[before].timestamp,
+                                   sti->index_entries[index].timestamp))
+            index = before;
+    }
+
+    if (index < 0 || index == sti->nb_index_entries - 1) {
         matroska_reset_status(matroska, 0, sti->index_entries[sti->nb_index_entries - 1].pos);
         while ((index = av_index_search_timestamp(st, timestamp, flags)) < 0 ||
                index == sti->nb_index_entries - 1) {
