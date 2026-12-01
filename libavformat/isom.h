@@ -262,6 +262,7 @@ typedef struct MOVStreamContext {
     int *open_key_samples;
     int open_key_samples_count;
     uint32_t min_sample_duration;
+    int exact_audio;      ///< best_fit_ts: timestamps are in samples, rebuilt from the packet length
 
     int nb_frames_for_fps;
     int64_t duration_for_fps;
@@ -367,6 +368,7 @@ typedef struct MOVContext {
     unsigned int nb_chapter_tracks;
     int use_absolute_path;
     int ignore_editlist;
+    int best_fit_ts;
     int advanced_editlist;
     int advanced_editlist_autodisabled;
     int ignore_chapters;
