@@ -55,4 +55,13 @@ void ff_parse_close(AVCodecParserContext *s);
  */
 void ff_fetch_timestamp(AVCodecParserContext *s, int off, int remove, int fuzzy);
 
+/**
+ * Whether a decoder given every frame the parser was given is certain to
+ * output the last one as a full picture.
+ *
+ * @return 1 when it is, 0 when it may not, -1 when the parser does not know,
+ *         AVERROR(ENOSYS) when the parser does not track it
+ */
+int avpriv_parser_full_picture(const AVCodecParserContext *s);
+
 #endif /* AVCODEC_PARSER_H */
