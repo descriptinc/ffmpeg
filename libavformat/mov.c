@@ -94,7 +94,7 @@ typedef struct MOVParseTableEntry {
 } MOVParseTableEntry;
 
 static int mov_read_default(MOVContext *c, AVIOContext *pb, MOVAtom atom);
-static int mov_read_mfra(MOVContext *c, AVIOContext *f);
+static int mov_read_mfra(MOVContext *c, AVIOContext *f, int64_t first_moof);
 static void mov_free_stream_context(AVFormatContext *s, AVStream *st);
 
 static int mov_metadata_track_or_disc_number(MOVContext *c, AVIOContext *pb,
@@ -1968,7 +1968,7 @@ static int mov_read_moof(MOVContext *c, AVIOContext *pb, MOVAtom atom)
             int ret;
             av_log(c->fc, AV_LOG_VERBOSE, "stream has moof boxes, will look "
                     "for a mfra\n");
-            if ((ret = mov_read_mfra(c, pb)) < 0) {
+            if ((ret = mov_read_mfra(c, pb, avio_tell(pb) - 8)) < 0) {
                 av_log(c->fc, AV_LOG_VERBOSE, "found a moof box but failed to "
                         "read the mfra (may be a live ismv)\n");
             }
@@ -11029,12 +11029,20 @@ static void export_orphan_timecode(AVFormatContext *s)
     }
 }
 
-static int read_tfra(MOVContext *mov, AVIOContext *f)
+typedef struct MOVTfraEntry {
+    unsigned track_id;
+    int64_t  time;
+    int64_t  offset;
+} MOVTfraEntry;
+
+static int read_tfra(MOVContext *mov, AVIOContext *f,
+                     MOVTfraEntry **entries, int *nb_entries)
 {
     int version, fieldlength, i, j;
     int64_t pos = avio_tell(f);
     uint32_t size = avio_rb32(f);
-    unsigned track_id, item_count;
+    unsigned track_id, item_count, entry_size;
+    int64_t prev_offset = 0;
 
     if (avio_rb32(f) != MKBETAG('t', 'f', 'r', 'a')) {
         return 1;
@@ -11052,10 +11060,16 @@ static int read_tfra(MOVContext *mov, AVIOContext *f)
     track_id = avio_rb32(f);
     fieldlength = avio_rb32(f);
     item_count = avio_rb32(f);
+    entry_size = (version == 1 ? 16 : 8) + 3 + ((fieldlength >> 4) & 3) +
+                 ((fieldlength >> 2) & 3) + (fieldlength & 3);
+    if (item_count > (size - 24) / entry_size) {
+        av_log(mov->fc, AV_LOG_ERROR, "tfra entry count %u does not fit in "
+               "a box of size %"PRIu32"\n", item_count, size);
+        return AVERROR_INVALIDDATA;
+    }
     for (i = 0; i < item_count; i++) {
         int64_t time, offset;
-        int index;
-        MOVFragmentStreamInfo * frag_stream_info;
+        MOVTfraEntry *entry;
 
         if (avio_feof(f)) {
             return AVERROR_INVALIDDATA;
@@ -11069,14 +11083,19 @@ static int read_tfra(MOVContext *mov, AVIOContext *f)
             offset = avio_rb32(f);
         }
 
-        // The first sample of each stream in a fragment is always a random
-        // access sample.  So it's entry in the tfra can be used as the
-        // initial PTS of the fragment.
-        index = update_frag_index(mov, offset);
-        frag_stream_info = get_frag_stream_info(&mov->frag_index, index, track_id);
-        if (frag_stream_info &&
-            frag_stream_info->first_tfra_pts == AV_NOPTS_VALUE)
-            frag_stream_info->first_tfra_pts = time;
+        // The entries of a track are sorted by time, and so are its
+        // fragments in the file.
+        if (offset < prev_offset)
+            return AVERROR_INVALIDDATA;
+        prev_offset = offset;
+
+        entry = av_dynarray2_add((void **)entries, nb_entries,
+                                 sizeof(**entries), NULL);
+        if (!entry)
+            return AVERROR(ENOMEM);
+        entry->track_id = track_id;
+        entry->time     = time;
+        entry->offset   = offset;
 
         for (j = 0; j < ((fieldlength >> 4) & 3) + 1; j++)
             avio_r8(f);
@@ -11090,11 +11109,23 @@ static int read_tfra(MOVContext *mov, AVIOContext *f)
     return 0;
 }
 
-static int mov_read_mfra(MOVContext *c, AVIOContext *f)
+/**
+ * Read the mfra at the end of the file into the fragment index.
+ *
+ * The index is then complete: no other fragment is looked for, and the ones
+ * that the mfra lists are read when they are needed. The mfra is ignored
+ * instead if it can not describe the fragments of this file.
+ *
+ * @param first_moof offset of the first moof of the file
+ */
+static int mov_read_mfra(MOVContext *c, AVIOContext *f, int64_t first_moof)
 {
     int64_t stream_size = avio_size(f);
     int64_t original_pos = avio_tell(f);
     int64_t seek_ret;
+    int64_t min_offset = INT64_MAX;
+    MOVTfraEntry *entries = NULL;
+    int nb_entries = 0;
     int ret = -1;
     if ((seek_ret = avio_seek(f, stream_size - 4, SEEK_SET)) < 0) {
         ret = seek_ret;
@@ -11120,13 +11151,41 @@ static int mov_read_mfra(MOVContext *c, AVIOContext *f)
     }
     av_log(c->fc, AV_LOG_VERBOSE, "stream has mfra\n");
     do {
-        ret = read_tfra(c, f);
-        if (ret < 0)
-            goto fail;
+        ret = read_tfra(c, f, &entries, &nb_entries);
     } while (!ret);
+
+    // No offset can lie outside of the fragments, and the first fragment
+    // has to be listed for the index to be complete.
+    for (int i = 0; ret >= 0 && i < nb_entries; i++) {
+        if (entries[i].offset < first_moof ||
+            entries[i].offset >= stream_size - c->mfra_size)
+            ret = AVERROR_INVALIDDATA;
+        min_offset = FFMIN(min_offset, entries[i].offset);
+    }
+    if (ret >= 0 && min_offset != first_moof)
+        ret = AVERROR_INVALIDDATA;
+    if (ret < 0) {
+        if (ret == AVERROR_INVALIDDATA)
+            av_log(c->fc, AV_LOG_WARNING, "mfra does not match the "
+                   "fragments, ignoring it\n");
+        goto fail;
+    }
+
+    for (int i = 0; i < nb_entries; i++) {
+        // The first sample of each stream in a fragment is always a random
+        // access sample.  So it's entry in the tfra can be used as the
+        // initial PTS of the fragment.
+        int index = update_frag_index(c, entries[i].offset);
+        MOVFragmentStreamInfo *frag_stream_info =
+            get_frag_stream_info(&c->frag_index, index, entries[i].track_id);
+        if (frag_stream_info &&
+            frag_stream_info->first_tfra_pts == AV_NOPTS_VALUE)
+            frag_stream_info->first_tfra_pts = entries[i].time;
+    }
     ret = 0;
     c->frag_index.complete = 1;
 fail:
+    av_free(entries);
     seek_ret = avio_seek(f, original_pos, SEEK_SET);
     if (seek_ret < 0) {
         av_log(c->fc, AV_LOG_ERROR,
