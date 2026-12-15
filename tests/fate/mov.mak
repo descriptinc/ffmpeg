@@ -476,6 +476,75 @@ fate-mov-trun-zero-sample-size: CMD = run_with_patched_temp \
     -show_entries packet=pts,dts,duration,size,pos -print_format compact \
     -select_streams v -v 0" mp4 927 "\\0000\\0000\\0000\\0000"
 
+# Read fragmented files that end with an mfra box, by walking the fragments
+# (walk) and with the mfra as the fragment index (pts, dts): seek just before
+# and at the start of a fragment that is not loaded yet, then read the whole
+# file.
+FATE_MOV_MFRA = fate-mov-mfra-elst fate-mov-mfra-moov fate-mov-mfra-negcts \
+                fate-mov-mfra-nobframes fate-mov-mfra-ismv fate-mov-mfra-stale
+
+FATE_MOV_FFMPEG_FFPROBE-$(call ALLYES, COLOR_FILTER MPEG4_ENCODER MP4_MUXER \
+                                      ISMV_MUXER MOV_DEMUXER FILE_PROTOCOL) \
+                                      += $(FATE_MOV_MFRA:%=%-walk) \
+                                         $(FATE_MOV_MFRA:%=%-pts)  \
+                                         $(FATE_MOV_MFRA:%=%-dts)  \
+                                         fate-mov-mfra-unordered-pts
+
+fate-mov-mfra-%: CMD = run_with_patched_temp \
+    "$(FFMPEG) -nostdin -v error \
+    -filter_complex color=c=black:s=2x2:r=10 \
+    -frames:v 30 -c:v mpeg4 -g 6 -q:v 2 -threads 1 \
+    -flags +bitexact -fflags +bitexact $(MFRA_MUX) -y" \
+    "ffprobe$(PROGSSUF)$(EXESUF) -v error $(MFRA_MODE) \
+    -read_intervals $(MFRA_SEEK) \
+    -show_entries stream=start_time,duration:packet=pts,dts,flags,pos \
+    -print_format compact" $(MFRA_EXT) $(MFRA_PATCH)
+
+fate-mov-mfra-%-pts: MFRA_MODE = -use_mfra_for pts
+fate-mov-mfra-%-dts: MFRA_MODE = -use_mfra_for dts
+
+MFRA_MUX_ELST  = -bf 2 -movflags frag_keyframe+delay_moov -f mp4
+MFRA_SEEK_ELST = 2.39%+\#2,1.2%+\#2,0%
+
+# B-frames with positive composition offsets and an edit list.
+fate-mov-mfra-elst-%: MFRA_MUX  = $(MFRA_MUX_ELST)
+fate-mov-mfra-elst-%: MFRA_SEEK = $(MFRA_SEEK_ELST)
+fate-mov-mfra-elst-%: MFRA_EXT  = mp4
+
+# The same, with the first group of pictures in the moov.
+fate-mov-mfra-moov-%: MFRA_MUX  = -bf 2 -movflags frag_keyframe -f mp4
+fate-mov-mfra-moov-%: MFRA_SEEK = 2.49%+\#2,1.3%+\#2,0%
+fate-mov-mfra-moov-%: MFRA_EXT  = mp4
+
+# B-frames with negative composition offsets, as in CMAF.
+fate-mov-mfra-negcts-%: MFRA_MUX  = -bf 2 -movflags frag_keyframe+empty_moov+default_base_moof+negative_cts_offsets -f mp4
+fate-mov-mfra-negcts-%: MFRA_SEEK = 2.49%+\#2,1.3%+\#2,0%
+fate-mov-mfra-negcts-%: MFRA_EXT  = mp4
+
+fate-mov-mfra-nobframes-%: MFRA_MUX  = -bf 0 -movflags frag_keyframe+empty_moov -f mp4
+fate-mov-mfra-nobframes-%: MFRA_SEEK = $(MFRA_SEEK_ELST)
+fate-mov-mfra-nobframes-%: MFRA_EXT  = mp4
+
+# Smooth Streaming fragments have no tfdt.
+fate-mov-mfra-ismv-%: MFRA_MUX  = -bf 2 -f ismv
+fate-mov-mfra-ismv-%: MFRA_SEEK = 2.49%+\#2,1.3%+\#2,0%
+fate-mov-mfra-ismv-%: MFRA_EXT  = ismv
+
+# An mfra that does not match the fragments: add 8 to the moof offset of each
+# of the 6 tfra entries, as if a box had been inserted ahead of the fragments.
+fate-mov-mfra-stale-%: MFRA_MUX   = $(MFRA_MUX_ELST)
+fate-mov-mfra-stale-%: MFRA_SEEK  = $(MFRA_SEEK_ELST)
+fate-mov-mfra-stale-%: MFRA_EXT   = mp4
+fate-mov-mfra-stale-%: MFRA_PATCH = 2130 "\\0003\\0104" 2149 "\\0004\\0005" \
+                                    2168 "\\0004\\0346" 2187 "\\0005\\0307" \
+                                    2206 "\\0006\\0251" 2225 "\\0007\\0212"
+
+# Point the fourth tfra entry at the second moof.
+fate-mov-mfra-unordered-%: MFRA_MUX   = $(MFRA_MUX_ELST)
+fate-mov-mfra-unordered-%: MFRA_SEEK  = $(MFRA_SEEK_ELST)
+fate-mov-mfra-unordered-%: MFRA_EXT   = mp4
+fate-mov-mfra-unordered-%: MFRA_PATCH = 2187 "\\0003\\0375"
+
 FATE_MOV_FFMPEG_FFPROBE-$(call ALLYES, LAVFI_INDEV ANULLSRC_FILTER AFORMAT_FILTER \
                                       PCM_S16$(if $(filter yes,$(HAVE_BIGENDIAN)),BE,LE)_DECODER \
                                       PCM_S16BE_ENCODER                          \
