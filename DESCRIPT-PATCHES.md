@@ -1,6 +1,9 @@
 # Descript patches on top of FFmpeg 9.1
 
-Patches carried on `descript-9.1`, on top of upstream `release/9.1`. When a series merged
+Patches carried on `descript-9.1`, on top of upstream `release/9.1`. Commits added after
+`avformat/mp3enc: accumulate the encoder delay spread over several packets` follow the layout
+in `descript-9.1-next`'s copy of this file: cherry-picks of upstream master (`-x`), then our
+own commits, then this file. When a series merged
 through an upstream PR, we carry the whole merged PR (cherry-picked with `-x`), not our
 earlier version of it. When an upstream PR merges, replace our commits with the merged
 ones and re-run the checks listed in the last column.
@@ -15,6 +18,9 @@ ones and re-run the checks listed in the last column.
 | `avcodec/bsf/side_data: set the fields of skip samples` | follow-up to [#25101](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25101), which 9.1 contains without it | ours, ported onto the merged filter | The planner flag `side_data=skip_samples.discard=0` lives in `services/media-evals-worker/src/activities/replay.ts`. Do not replace it with `remove=skip_samples`, which also drops the priming. |
 | `avformat/mov: discard the trimmed samples of an Opus packet`, `avcodec/aacenc: attach the discard padding of the last frame`, `avcodec/mpegaudiodec: export the seek pre-roll`, `avformat/matroskadec: rebuild exact audio timestamps with AVFMT_FLAG_EXACT_TS`, `avformat/matroskaenc: pick a clock finer than a sample with AVFMT_FLAG_EXACT_TS`, `avcodec: add seek_preroll_mode, for a pre-roll that matches a continuous decode`, `avformat/mov: rebuild exact audio timestamps with AVFMT_FLAG_EXACT_TS` | sample-exact seeks, upstream PRs to come | ours, carried ahead of upstream review | Replace with the merged commits, which may rename the flag, the option or the enum. `AVFMT_FLAG_EXACT_TS` is `0x800000` here (it was `0x400000` on 9.0, which 9.1 uses for `AVFMT_FLAG_LEGACY_ID3V2_COMM_KEYS`). `AVCodecContext` gains a trailing field, so regenerate the Rust bindings in `pkg-rust/libav/sys`. |
 | `avformat/mov: with AVSEEK_FLAG_PREROLL set, seek to an H.264 key sample that recovers by the target` | H.264 intra refresh seek, upstream PR to come (it builds on #25842) | carried ahead of upstream review; lavf micro 63.16.105. No public struct changes, the Rust bindings need no regeneration. | Replace with the merged commit. FATE `mov-mp4-h264-intra-refresh-seek` (remuxes `h264/intra_refresh.h264`, no new sample). The SDK planner seeks video to the range start and relies on it (`pkg-rust/media-sdk/src/plan.rs` in the monorepo). |
+
+| `avformat/mp3enc: accumulate the encoder delay spread over several packets` | mp3 encoder delay, upstream PR to come | ours | Replace with the merged commits. |
+| `tests/fate/mov: add tests for use_mfra_for`, `avformat/mov: read the whole moof in which the fragment index completes`, `avformat/mov: find the fragments that an mfra does not list`, `avformat/mov: prefer the tfdt to the mfra for fragment timestamps`, `avformat/mov: take the time of a tfra entry as a presentation time`, `avformat/mov: account for extended headers in the moof offset`, `avformat/mov: ignore an mfra that does not match the fragments` | fragment index (`mfra`), master `7e339af759` to `41ad46ff39` | merged on master after the 9.1 cut | Disappears on the next rebase onto a release that contains it. FATE `mov-mfra-*` (generated inputs, no new sample); the references are master's, and the three `mov-mfra-negcts-*` differ here only in `pos`, as 9.1's muxer writes that file 4 bytes shorter. No public struct or option changes; the Rust bindings need no regeneration. |
 
 Versions: lavf 63.16.104, lavc 63.24.101 (9.1's minor, our micro).
 
@@ -63,6 +69,22 @@ the deprecated `legacy_id3v2_comm_keys` flag, off by default, until the next maj
   samples are all IDR pictures seek as before, at the cost of one header read. On
   `h264/intra_refresh.h264` the frames 236 to 293 decode differently from a recovery point
   than from the start, with or without this change.
+
+- **Fragment index (`mfra`).** `use_mfra_for` lets the mov demuxer read a fragmented
+  file's index instead of every fragment header at open, which over the network downloads
+  the whole file. It also replaced each fragment's `tfdt` start with the index time, read as
+  a presentation time (`pts`) or a decode time (`dts`), and each was wrong for one layout:
+  `dts` started B-frame files with positive composition offsets late by the first sample's
+  offset, and `pts` made decode timestamps go backwards at the second fragment of files with
+  negative offsets. Fragments with a `tfdt` now take their timestamps from it, and the index
+  only places them, so both modes read the same timestamps as the full walk. Without a
+  `tfdt`, `pts` takes the index time as the presentation time the specification defines,
+  without the demuxer's own `dts_shift`, and matches the full walk too; `dts` stays for
+  writers that store decode times. An index that lists only some fragments no longer loses
+  the others. An index whose offsets do not match the fragments is ignored, and the demuxer
+  walks the file instead. Reading the index also stopped the first fragment's samples from
+  being read when an `mdat` precedes the first `moof`, and a `moof` with a 64-bit size is
+  placed at its real offset.
 
 ## After an upstream merge
 
